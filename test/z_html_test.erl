@@ -281,3 +281,17 @@ filter_css_test() ->
         z_html:sanitize(<<"<span style=\"font-family: 'L\\FC beck'\">...</span>">>)),  
     ok.
     
+
+
+link_rel_policy_test() ->
+    Input = <<"<a href=\"https://example.com/?a=1&amp;b=2\" target=\"_blank\" rel=\"nofollow nofollow noreferrer noreferrer sponsored ugc opener\">Link</a>">>,
+    Options = [{link_rel, fun(Url) ->
+        ?assertEqual(<<"https://example.com/?a=1&b=2">>, Url),
+        []
+    end}],
+    Out = z_html:sanitize(Input, Options),
+    ?assertEqual(<<"<a rel=\"noopener sponsored ugc\" href=\"https://example.com/?a=1&amp;b=2\" target=\"_blank\">Link</a>">>, Out),
+    ?assertEqual(Out, z_html:sanitize(Out, Options)),
+    ?assertEqual(<<"<a rel=\"nofollow noreferrer\" href=\"//elsewhere.test/\">Link</a>">>,
+        z_html:sanitize(<<"<a href=\"//elsewhere.test/\">Link</a>">>,
+            [{link_rel, fun(_) -> [<<"nofollow">>, <<"noreferrer">>] end}])).
