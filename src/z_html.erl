@@ -70,7 +70,8 @@
 -type sanitize_options() :: [ sanitize_option() ].
 -type sanitize_option() :: {elt_extra, list( binary() )}
                          | {attr_extra, list( binary() )}
-                         | {element, function()}.
+                         | {element, function()}
+                         | {link_rel, fun((binary()) -> [binary()])}.
 
 -export_type([
     text/0,
@@ -853,7 +854,7 @@ sanitize1(Html, ExtraElts, ExtraAttrs, Options) ->
     case z_html_parse:parse(ensure_escaped_amp(Html)) of
         {ok, Parsed} ->
             Sanitized = sanitize(Parsed, ExtraElts, ExtraAttrs, Options),
-            flatten(Sanitized);
+            flatten(Sanitized, Options);
         {error, _} ->
             <<>>
     end.
@@ -943,31 +944,62 @@ sanitize_element_int(E) ->
 
 %% @doc Flatten the sanitized html tree to a binary - the attributes are already filtered
 %% using the allow_attr/1 whitelist.
--spec flatten( z_html_parse:html_element() ) -> binary().
-flatten(B) when is_binary(B) ->
+-spec flatten(z_html_parse:html_element(), sanitize_options()) -> binary().
+flatten(B, _Options) when is_binary(B) ->
     escape_html_text(B, <<>>);
-flatten({nop, Enclosed}) ->
-    flatten(Enclosed);
-flatten({comment, Text}) ->
+flatten({nop, Enclosed}, Options) ->
+    flatten(Enclosed, Options);
+flatten({comment, Text}, _Options) ->
     Comment = binary:replace(Text, <<"-->">>, <<"-- >">>, [global]),
     <<"<!--", Comment/binary, "-->">>;
-flatten({sanitized_html, Html}) ->
+flatten({sanitized_html, Html}, _Options) ->
     Html;
-flatten({Elt, Attrs, Enclosed}) ->
-    EncBin = flatten(Enclosed),
-    Attrs1 = sanitize_attrs(Attrs),
+flatten({Elt, Attrs, Enclosed}, Options) ->
+    EncBin = flatten(Enclosed, Options),
+    Attrs1 = sanitize_attrs(Elt, Attrs, Options),
     Attrs2 = [flatten_attr(Attr) || Attr <- Attrs1 ],
     Attrs3 = iolist_to_binary(prefix(32, Attrs2)),
     case is_selfclosing(Elt) andalso EncBin == <<>> of
         true ->  <<$<, Elt/binary, Attrs3/binary, 32, $/, $>>>;
         false -> <<$<, Elt/binary, Attrs3/binary, $>, EncBin/binary, $<, $/, Elt/binary, $>>>
     end;
-flatten(L) when is_list(L) ->
-    iolist_to_binary([ flatten(A) || A <- L ]).
+flatten(L, Options) when is_list(L) ->
+    iolist_to_binary([ flatten(A, Options) || A <- L ]).
 
 prefix(Sep, List) -> prefix(Sep,List,[]).
 prefix(_Sep, [], Acc) -> lists:reverse(Acc);
 prefix(Sep, [H|T], Acc) -> prefix(Sep, T, [H,Sep|Acc]).
+
+
+%% The trusted callback owns nofollow/noreferrer policy. It receives the sanitized
+%% URL, never raw markup. Other rel tokens and opener isolation are preserved.
+sanitize_attrs(<<"a">>, Attrs, Options) ->
+    case proplists:get_value(link_rel, Options) of
+        Policy when is_function(Policy, 1) ->
+            Safe = [{K, sanitize_attr_value(K, V)} || {K, V} <- Attrs],
+            Rel = proplists:get_value(<<"rel">>, Safe, <<>>),
+            Tokens = re:split(z_string:to_lower(Rel), <<"\\s+">>, [{return, binary}, trim]),
+            Kept = [T || T <- Tokens, not lists:member(T,
+                [<<"nofollow">>, <<"noreferrer">>, <<"follow">>, <<"opener">>, <<"referrer">>])],
+            Managed = case proplists:get_value(<<"href">>, Safe) of
+                undefined -> [];
+                Href -> Policy(Href)
+            end,
+            Opener = case proplists:is_defined(<<"target">>, Safe) of
+                true -> [<<"noopener">>];
+                false -> []
+            end,
+            Rels = lists:usort([R || R <- Kept ++ Managed ++ Opener, R =/= <<>>]),
+            Rest = proplists:delete(<<"rel">>, Safe),
+            case Rels of
+                [] -> Rest;
+                _ -> [{<<"rel">>, iolist_to_binary(lists:join(32, Rels))} | Rest]
+            end;
+        undefined ->
+            sanitize_attrs(Attrs)
+    end;
+sanitize_attrs(_Element, Attrs, _Options) ->
+    sanitize_attrs(Attrs).
 
 
 sanitize_attrs(Attrs) ->
