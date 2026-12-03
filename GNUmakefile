@@ -1,9 +1,8 @@
 ERL       ?= erl
 ERLC      ?= $(ERL)c
 
-# Erlang Rebar downloading
-# see: https://groups.google.com/forum/?fromgroups=#!topic/erlang-programming/U0JJ3SeUv5Y
-REBAR := ./rebar3
+# Prefer an installed Rebar; download a local copy only as a fallback.
+REBAR := $(shell command -v rebar3 2>/dev/null || echo ./rebar3)
 REBAR_URL := https://s3.amazonaws.com/rebar3/rebar3
 REBAR_OPTS ?=
 
@@ -12,11 +11,11 @@ REBAR_OPTS ?=
 
 all: compile
 
-$(REBAR):
+./rebar3:
 	$(ERL) -noshell -s inets -s ssl \
-	  -eval '{ok, saved_to_file} = httpc:request(get, {"$(REBAR_URL)", []}, [{ssl, [ {verify, verify_none} ]}], [{stream, "$(REBAR)"}])' \
+	  -eval '{ok, saved_to_file} = httpc:request(get, {"$(REBAR_URL)", []}, [{ssl, [ {verify, verify_none} ]}], [{stream, "$@"}])' \
 	  -s init stop
-	chmod +x $(REBAR)
+	chmod +x $@
 
 # Use Rebar to get, update and compile dependencies
 .PHONY: upgrade-deps compile compile shell dialyzer xref test edoc
